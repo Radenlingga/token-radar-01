@@ -2,7 +2,7 @@
 
 [![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar: it reads a sealed snapshot of every protocol DefiLlama tracks, screens out the ones whose token already trades and the wrapped, staked or versioned products of them, prices each remaining protocol's launch from its own category's traded comparables — TVL times a peer-shrunk category multiple, adjusted for seven-day momentum, tokenless maturity and chain breadth — and hands in a dashboard that ranks them by implied value with a concrete farm plan for every row.
+A token launch radar: it reads a sealed snapshot of every protocol DefiLlama tracks, screens out the ones whose token already trades and the wrapped, staked or versioned products of them, prices each remaining protocol's launch from its own category's traded comparables — TVL times a peer-shrunk category multiple, adjusted for seven-day momentum, tokenless maturity, chain breadth and TVL size (model comps-2), with an uncertainty band from each category's interquartile peer range on every row — and hands in a dashboard that ranks them by implied value with a concrete farm plan for every row, its gas priced per chain (Ethereum mainnet, L2 and high-throughput chains costed separately).
 
 ## Run it
 

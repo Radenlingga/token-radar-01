@@ -188,7 +188,9 @@ function renderDetail(slug) {
           <tr><td class="k">× momentum (7d TVL ${r.change_7d === null ? 'unreported' : `${r.change_7d.toFixed(1)}%`})</td><td class="v">${fmtMult(r.momentum_multiplier)}</td></tr>
           <tr><td class="k">× maturity (${r.age_days === null ? 'age unknown, counted as 365d' : `${commas(r.age_days)} days tokenless`})</td><td class="v">${fmtMult(r.maturity_multiplier)}</td></tr>
           <tr><td class="k">× breadth (${r.chains.length} chain${r.chains.length === 1 ? '' : 's'}: ${esc(r.chains.join(', '))})</td><td class="v">${fmtMult(r.breadth_multiplier)}</td></tr>
+          <tr><td class="k">× size (TVL ${fmtUsd(r.tvl_usd)} vs the $100M reference)</td><td class="v">${fmtMult(r.size_multiplier)}</td></tr>
           <tr class="total"><td>Implied value</td><td class="v">${fmtFull(r.implied_value_usd)}</td></tr>
+          <tr><td class="k">Uncertainty band (category peers' interquartile range)</td><td class="v">${fmtFull(r.implied_low_usd)} – ${fmtFull(r.implied_high_usd)}</td></tr>
         </table>
         <p class="note">${peers.length === 0
           ? `No protocol in ${esc(catName(r))} has a traded token in the snapshot, so this row is priced at the global median multiple (${fmtMult(R.global_multiple)}) until the category sets its own price.`
@@ -235,10 +237,12 @@ function renderMethod() {
     <h3>The price of a launch</h3>
     <div class="formula">multiple = shrink(category median of market cap / TVL) toward the global median ${fmtMult(R.global_multiple)},
          by peer count w = n / (n + 5), clamped to [0.03×, 1.25×]
-implied  = TVL × multiple × momentum × maturity × breadth
+implied  = TVL × multiple × momentum × maturity × breadth × size
 momentum = 1 + clamp(7d TVL change, −50%, +100%) × 0.30
 maturity = 0.75 + 0.45 × (1 − e^(−age in days / 540))   (age unknown counts as 365 days)
-breadth  = 1 + 0.015 × min(chains − 1, 8)</div>
+breadth  = 1 + 0.015 × min(chains − 1, 8)
+size     = clamp(1 + 0.06 × (log10(TVL) − 8), 0.82, 1.22)
+band     = the same price with the category multiple set at its peers' Q1 and Q3 ratios</div>
     <ul>
       <li><b>TVL</b> is the protocol's size today — the thing a launch price is built on.</li>
       <li><b>The category multiple</b> is the market's own price for a dollar of TVL in that line of business, read off the protocols in the
@@ -247,19 +251,25 @@ breadth  = 1 + 0.015 × min(chains − 1, 8)</div>
       <li><b>Maturity</b> pays for time served tokenless: a protocol that has run for years with no token has a product worth pricing; the curve
       saturates, so age alone never carries a row.</li>
       <li><b>Breadth</b> pays a little for each chain a protocol already runs on — a launch lands on every one of them at once.</li>
+      <li><b>Size</b> pays a bounded premium for scale: each tenfold of TVL over the $100M reference adds 6%, and small protocols are
+      discounted symmetrically, because large liquid launches clear at prices micro-TVL names cannot.</li>
+      <li><b>The uncertainty band</b> on every row reprices it with the category multiple at its traded peers' first and third quartile
+      ratios — wide where a category's peers disagree about what TVL is worth, narrow where they cluster.</li>
     </ul>
     <p>No protocol's name appears anywhere in the model. The same function prices rank 1 and rank ${R.counts.board}, and every detail view shows
     its row's arithmetic in full, so any implied value on the board can be recomputed from the snapshot by hand.</p>
     <h3>Category multiples in force</h3>
-    <table class="cats"><thead><tr><th>Category</th><th class="num">Traded peers</th><th class="num">Median cap / TVL</th><th class="num">Multiple used</th></tr></thead><tbody>
-    ${R.categories.map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${c.median_ratio === null ? '—' : fmtMult(c.median_ratio)}</td><td class="num">${fmtMult(c.multiple)}</td></tr>`).join('')}
+    <table class="cats"><thead><tr><th>Category</th><th class="num">Traded peers</th><th class="num">Median cap / TVL</th><th class="num">Q1 – Q3 cap / TVL</th><th class="num">Multiple used</th></tr></thead><tbody>
+    ${R.categories.map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${c.median_ratio === null ? '—' : fmtMult(c.median_ratio)}</td><td class="num">${c.q1_ratio === null ? '—' : `${fmtMult(c.q1_ratio)} – ${fmtMult(c.q3_ratio)}`}</td><td class="num">${fmtMult(c.multiple)}</td></tr>`).join('')}
     </tbody></table>
     <p class="note">Categories with no traded peer in the snapshot price at the global median, ${fmtMult(R.global_multiple)}.</p>
     <h3>The farm plans</h3>
     <p>Each row's plan is generated from its own record — the action its category calls for, on the first chain it names, with capital sized to
     its TVL, a weekly qualifying action, a hold window set by its age, a second surface where it has one, and the claim-safety step every farm
     needs. Every step states what it costs and how long it takes; the capital in a position is the reader's own money at work, and the plan
-    says so, separately from the gas it actually spends.</p>
+    says so, separately from the gas it actually spends. Gas is priced per chain, not as one flat number: a transaction on Ethereum mainnet
+    is budgeted at about $12, on an Ethereum L2 or a high-throughput chain at about $1, on a mid-cost EVM chain at about $2 — so the same
+    plan costs far more to run on mainnet than on an L2, and each step names the tier it assumes.</p>
     </div>`;
 }
 

@@ -368,6 +368,23 @@ function chainOf(p: SnapshotProtocol): string {
 function coreAction(p: SnapshotProtocol, capital: number, chain: string): { text: string; gas: number } {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  if (c.includes('derivative') || c.includes('perp')) return { text: `Trade one small perpetual position in ${name} on ${chain} with $${capital} of margin, hedged or sized so a 20% move cannot liquidate it, and leave margin parked there.`, gas: 9 };
+  if (c.includes('option')) return { text: `Buy one small, far-dated option through ${name} on ${chain} for about $${Math.round(capital / 3)} of premium and hold it to expiry.`, gas: 7 };
+  if (c.includes('prediction')) return { text: `Take a $${capital} position across two or three markets on ${name} (${chain}) and hold the shares until the markets settle.`, gas: 5 };
+  if (c.includes('yield aggregator') || c.includes('liquidity manager')) return { text: `Deposit $${capital} of USDC into ${name}'s flagship auto-compounding vault on ${chain} and keep the vault receipt in the wallet.`, gas: 7 };
+  if (c.includes('yield')) return { text: `Deposit $${capital} of USDC into ${name}'s main yield vault on ${chain} and keep the shares while yield accrues.`, gas: 6 };
+  if (c.includes('index')) return { text: `Mint $${capital} of ${name}'s headline index token on ${chain} and hold the index position in the wallet.`, gas: 7 };
+  if (c.includes('launchpad')) return { text: `Commit $${capital} across one or two launches on ${name} (${chain}) and keep any allocation tokens the wallet receives.`, gas: 6 };
+  if (c.includes('privacy')) return { text: `Make one shielded deposit of about $${Math.round(capital / 2)} through ${name} on ${chain} and hold the shielded balance for the hold window.`, gas: 8 };
+  if (c.includes('synthetic')) return { text: `Mint about $${Math.round(capital / 2)} of a synthetic asset in ${name} on ${chain} against $${capital} of collateral and keep both sides open.`, gas: 9 };
+  if (c.includes('farm')) return { text: `Stake $${capital} of liquidity into ${name}'s longest-running farm on ${chain} and keep the staking position open.`, gas: 7 };
+  if (c.includes('locker')) return { text: `Lock a small LP or token position through ${name} on ${chain} for one full lock term.`, gas: 5 };
+  if (c.includes('staking pool') || c.includes('staking')) return { text: `Stake $${capital} of the chain's asset in ${name}'s pool on ${chain} and keep the pooled receipt in the wallet.`, gas: 5 };
+  if (c.includes('cross chain') || c.includes('bridge')) return { text: `Bridge $${capital} of USDC through ${name} to ${chain} and back once, then leave the balance working on ${chain}.`, gas: 7 };
+  if (c.includes('algo') || c.includes('dual-token')) return { text: `Mint $${capital} of ${name}'s algorithmic stablecoin on ${chain} against its collateral asset and hold the minted balance.`, gas: 8 };
+  if (c.includes('card')) return { text: `Order ${name}'s card, load it with $${capital} on ${chain} and make one ordinary purchase with it.`, gas: 3 };
+  if (c.includes('anchor') || c.includes('decentralized btc') || c.includes('btc')) return { text: `Wrap or deposit about $${capital} of BTC value through ${name} on ${chain} and hold the BTC-backed token it issues.`, gas: 6 };
+  if (c.includes('cdp manager')) return { text: `Open a managed $${capital} collateral vault through ${name} on ${chain} and let its manager run the position for the hold window.`, gas: 8 };
   if (c.includes('curator') || c.includes('allocator')) return { text: `Deposit $${capital} of USDC into a ${name} vault on ${chain} and keep the vault shares in the wallet.`, gas: 6 };
   if (c.includes('lend')) return { text: `Supply $${capital} of USDC to ${name} on ${chain}, then borrow about $${Math.round(capital / 5)} against it and repay within the week, so the wallet shows both sides of the market.`, gas: 8 };
   if (c.includes('cdp')) return { text: `Open a $${capital} collateral position in ${name} on ${chain} and mint a small amount of its stablecoin against it.`, gas: 8 };
@@ -389,6 +406,11 @@ function coreAction(p: SnapshotProtocol, capital: number, chain: string): { text
 function weeklyAction(p: SnapshotProtocol, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  if (c.includes('derivative') || c.includes('perp')) return `Place one small trade a week in ${name} on ${chain}, alternating long and short, and keep margin parked there between trades.`;
+  if (c.includes('prediction')) return `Add a small position in one new market on ${name} each week and let settled markets close out on ${chain}.`;
+  if (c.includes('yield')) return `Compound or top up the ${name} vault by about $10 each week on ${chain}, rather than withdrawing yield.`;
+  if (c.includes('launchpad')) return `Take part in one new launch on ${name} each week it runs one, with a small fixed commitment on ${chain}.`;
+  if (c.includes('index')) return `Rebalance the ${name} index position once a week — a small mint or redeem on ${chain} — so the holding stays active.`;
   if (c.includes('lend')) return `Add or repay a small amount in ${name} each week — a top-up, a partial borrow or a repayment on ${chain}.`;
   if (c.includes('dex')) return `Make one swap of about $10 through ${name} on ${chain} each week, in alternating directions.`;
   if (c.includes('curator') || c.includes('allocator')) return `Top the ${name} vault up by about $10 each week, or move the shares between two of its vaults on ${chain}.`;
