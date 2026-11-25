@@ -17,7 +17,16 @@
 //   momentum   = 1 + clamp(change_7d, -50, 100) / 100 x 0.30   (unreported change counts as 0)
 //   maturity   = 0.75 + 0.45 x (1 - exp(-age_days / 540))     (age unknown counts as 365 days)
 //   breadth    = 1 + 0.015 x min(chains - 1, 8)
-//   implied    = max(1, round(base x momentum x maturity x breadth))
+//   size       = clamp(1 + 0.06 x (log10(tvl_usd) - 8), 0.82, 1.22): a protocol ten times the
+//              $100m reference size prices 6% higher, one a hundred times smaller 12% lower —
+//              large, liquid launches clear at a premium, micro-TVL names at a discount.
+//   implied    = max(1, round(base x momentum x maturity x breadth x size))
+//
+// Every row also carries an uncertainty band: the category's interquartile range of traded
+// price/TVL ratios (Q1..Q3), shrunk toward the global median by the same peer-count weight and
+// repriced through the identical adjustments, so implied_low_usd..implied_high_usd is the range
+// the category's own middle half of peers would price this protocol at — wide for categories
+// whose peers disagree, narrow where they cluster.
 //
 // The same function prices every row, watchlist and early alike, and each row carries its own
 // breakdown, so a reader can recompute any implied value on the page from the snapshot's figures.
@@ -47,7 +56,7 @@ export interface Snapshot {
 
 /** The model's constants, as the dashboard's method view states them. */
 export const MODEL = {
-  version: 'comps-1',
+  version: 'comps-2',
   shrink_peers: 5,
   ratio_floor: 0.005,
   ratio_cap: 6,
@@ -62,6 +71,10 @@ export const MODEL = {
   unknown_age_days: 365,
   breadth_per_chain: 0.015,
   breadth_max_extra: 8,
+  size_per_decade: 0.06,
+  size_reference_log10: 8,
+  size_floor: 0.82,
+  size_cap: 1.22,
 } as const;
 
 /** One category's comparable set: its traded peers and the multiple they set. */
@@ -70,6 +83,11 @@ export interface CategoryStat {
   peers: number;
   median_ratio: number | null;
   multiple: number;
+  /** Interquartile range of the category's traded price/TVL ratios, and the shrunk multiples they imply. */
+  q1_ratio: number | null;
+  q3_ratio: number | null;
+  multiple_low: number;
+  multiple_high: number;
 }
 
 /** A farm step before it is flattened to a board string: the action, its cost and its time. */
@@ -101,6 +119,12 @@ export interface BoardRow {
   momentum_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
+  size_multiplier: number;
+  /** Uncertainty band from the category's interquartile peer range, repriced identically. */
+  implied_low_usd: number;
+  implied_high_usd: number;
+  category_q1_ratio: number | null;
+  category_q3_ratio: number | null;
   farm_capital_usd: number;
   farm_cost_usd: number;
   farm_steps: string[];
@@ -174,6 +198,15 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+function quantile(sortedValues: number[], q: number): number {
+  if (sortedValues.length === 1) return sortedValues[0]!;
+  const pos = (sortedValues.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sortedValues[lo]!;
+  return sortedValues[lo]! + (sortedValues[hi]! - sortedValues[lo]!) * (pos - lo);
+}
+
 /** Whole days from `listedAt` to the snapshot's `asOf`, clamped at zero; null when either is unusable. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   if (listedAt === null) return null;
@@ -210,6 +243,20 @@ export function isLaunchCandidate(p: SnapshotProtocol): boolean {
 
 const categoryOf = (p: SnapshotProtocol): string => p.category ?? 'Uncategorised';
 
+/** Per-chain out-of-pocket gas tiers in USD for one ordinary protocol transaction, by chain family. */
+export interface ChainGas { tier: string; perTx: number }
+const L2_CHAINS = new Set(['Arbitrum', 'Base', 'Optimism', 'Linea', 'Scroll', 'zkSync Era', 'Unichain', 'Mantle', 'Blast', 'Mode', 'Zora', 'Fraxtal', 'Taiko', 'Starknet']);
+const CHEAP_CHAINS = new Set(['Solana', 'Sui', 'Aptos', 'TON', 'Near', 'Sei', 'Sonic', 'Monad', 'Hyperliquid L1', 'Plasma', 'Arc', 'Robinhood Chain']);
+const MID_CHAINS = new Set(['Binance', 'Polygon', 'Avalanche', 'Fantom', 'Celo', 'xDai', 'Cronos', 'Berachain', 'Tron', 'Ripple', 'Cardano']);
+export function chainGas(chain: string): ChainGas {
+  if (chain === 'Ethereum') return { tier: 'Ethereum mainnet (expensive)', perTx: 12 };
+  if (L2_CHAINS.has(chain)) return { tier: 'Ethereum L2 (cheap)', perTx: 1 };
+  if (CHEAP_CHAINS.has(chain)) return { tier: 'high-throughput chain (very cheap)', perTx: 1 };
+  if (chain === 'Bitcoin') return { tier: 'Bitcoin (fee-market)', perTx: 4 };
+  if (MID_CHAINS.has(chain)) return { tier: 'mid-cost EVM chain', perTx: 2 };
+  return { tier: 'standard chain', perTx: 3 };
+}
+
 /** Every category's traded peers, their median ratio and the shrunk multiple that prices the board. */
 export function categoryStats(snapshot: Snapshot): { stats: Map<string, CategoryStat>; globalMedian: number } {
   const ratiosByCategory = new Map<string, number[]>();
@@ -224,25 +271,49 @@ export function categoryStats(snapshot: Snapshot): { stats: Map<string, Category
     else list.push(ratio);
   }
   const globalMedian = all.length > 0 ? median(all) : 0;
+  const sortedAll = [...all].sort((a, b) => a - b);
+  const globalQ1 = sortedAll.length > 0 ? quantile(sortedAll, 0.25) : globalMedian;
+  const globalQ3 = sortedAll.length > 0 ? quantile(sortedAll, 0.75) : globalMedian;
   const stats = new Map<string, CategoryStat>();
   for (const [category, ratios] of ratiosByCategory) {
     const med = median(ratios);
+    const sorted = [...ratios].sort((a, b) => a - b);
+    const q1 = quantile(sorted, 0.25);
+    const q3 = quantile(sorted, 0.75);
     const w = ratios.length / (ratios.length + MODEL.shrink_peers);
+    const shrink = (v: number, gv: number): number => round4(clamp(w * v + (1 - w) * gv, MODEL.multiple_floor, MODEL.multiple_cap));
     stats.set(category, {
       category,
       peers: ratios.length,
       median_ratio: round4(med),
-      multiple: round4(clamp(w * med + (1 - w) * globalMedian, MODEL.multiple_floor, MODEL.multiple_cap)),
+      multiple: shrink(med, globalMedian),
+      q1_ratio: round4(q1),
+      q3_ratio: round4(q3),
+      multiple_low: shrink(q1, globalQ1),
+      multiple_high: shrink(q3, globalQ3),
     });
   }
-  return { stats, globalMedian };
+  return { stats, globalMedian, globalQ1, globalQ3 };
 }
 
 /** The multiple a category prices at: its own shrunk median, or the global median when it has no traded peer. */
-function multipleFor(category: string, stats: Map<string, CategoryStat>, globalMedian: number): { multiple: number; peers: number } {
+function multipleFor(
+  category: string,
+  stats: Map<string, CategoryStat>,
+  globalMedian: number,
+  globalQ1 = globalMedian,
+  globalQ3 = globalMedian,
+): { multiple: number; peers: number; low: number; high: number; q1: number | null; q3: number | null } {
   const stat = stats.get(category);
-  if (stat !== undefined) return { multiple: stat.multiple, peers: stat.peers };
-  return { multiple: round4(clamp(globalMedian, MODEL.multiple_floor, MODEL.multiple_cap)), peers: 0 };
+  if (stat !== undefined) return { multiple: stat.multiple, peers: stat.peers, low: stat.multiple_low, high: stat.multiple_high, q1: stat.q1_ratio, q3: stat.q3_ratio };
+  const c = (v: number): number => round4(clamp(v, MODEL.multiple_floor, MODEL.multiple_cap));
+  return { multiple: c(globalMedian), peers: 0, low: c(globalQ1), high: c(globalQ3), q1: round4(globalQ1), q3: round4(globalQ3) };
+}
+
+/** The size adjustment: log-linear in TVL around the $100m reference, bounded to [0.82, 1.22]. */
+export function sizeMultiplier(tvlUsd: number): number {
+  if (!(tvlUsd > 0)) return MODEL.size_floor;
+  return round4(clamp(1 + MODEL.size_per_decade * (Math.log10(tvlUsd) - MODEL.size_reference_log10), MODEL.size_floor, MODEL.size_cap));
 }
 
 /** One protocol's full pricing: the multiple, the base and the three adjustments behind its implied value. */
@@ -251,8 +322,11 @@ export function price(
   asOf: string,
   stats: Map<string, CategoryStat>,
   globalMedian: number,
-): { implied: number; multiple: number; peers: number; base: number; momentum: number; maturity: number; breadth: number; age: number | null } {
-  const { multiple, peers } = multipleFor(categoryOf(p), stats, globalMedian);
+  globalQ1 = globalMedian,
+  globalQ3 = globalMedian,
+): { implied: number; multiple: number; peers: number; base: number; momentum: number; maturity: number; breadth: number; size: number; impliedLow: number; impliedHigh: number; q1: number | null; q3: number | null; age: number | null } {
+  const band = multipleFor(categoryOf(p), stats, globalMedian, globalQ1, globalQ3);
+  const { multiple, peers } = band;
   const base = p.tvl_usd * multiple;
   const growth = clamp(p.change_7d ?? 0, MODEL.momentum_floor, MODEL.momentum_cap);
   const momentum = 1 + (growth / 100) * MODEL.momentum_weight;
@@ -260,8 +334,12 @@ export function price(
   const ageForModel = age ?? MODEL.unknown_age_days;
   const maturity = MODEL.maturity_base + MODEL.maturity_gain * (1 - Math.exp(-ageForModel / MODEL.maturity_tau_days));
   const breadth = 1 + MODEL.breadth_per_chain * Math.min(Math.max(p.chains.length - 1, 0), MODEL.breadth_max_extra);
-  const implied = Math.max(1, Math.round(base * momentum * maturity * breadth));
-  return { implied, multiple, peers, base: Math.round(base), momentum: round4(momentum), maturity: round4(maturity), breadth: round4(breadth), age };
+  const size = sizeMultiplier(p.tvl_usd);
+  const adjust = momentum * maturity * breadth * size;
+  const implied = Math.max(1, Math.round(base * adjust));
+  const impliedLow = Math.max(1, Math.round(p.tvl_usd * band.low * adjust));
+  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * band.high * adjust));
+  return { implied, multiple, peers, base: Math.round(base), momentum: round4(momentum), maturity: round4(maturity), breadth: round4(breadth), size, impliedLow, impliedHigh: Math.max(impliedLow, impliedHigh), q1: band.q1, q3: band.q3, age };
 }
 
 /** How much capital one farm position puts to work, from the protocol's own TVL. */
@@ -326,31 +404,35 @@ function weeklyAction(p: SnapshotProtocol, chain: string): string {
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
+  const gas = chainGas(chain);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const weeks = Math.max(1, Math.round(hold / 7));
   const core = coreAction(p, capital, chain);
+  // Core actions bundle several transactions; price them from this chain's own per-transaction tier.
+  const coreGas = Math.max(1, Math.round((core.gas / 6) * gas.perTx));
+  const secondGas = p.chains.length > 1 ? chainGas(p.chains[1]!) : null;
   const second = p.chains.length > 1
-    ? { text: `Repeat a smaller version of the position on ${p.chains[1]}, the protocol's second chain, with about $${Math.round(capital / 2)}: two chains of activity read as a user, not a tourist.`, cost: `about $${Math.round(capital / 2)} of capital and $4 of gas`, time: '15 minutes', cost_usd: 4 }
+    ? { text: `Repeat a smaller version of the position on ${p.chains[1]}, the protocol's second chain, with about $${Math.round(capital / 2)}: two chains of activity read as a user, not a tourist. Gas there runs about $${secondGas!.perTx} per transaction (${secondGas!.tier}).`, cost: `about $${Math.round(capital / 2)} of capital and $${Math.max(1, secondGas!.perTx)} of gas`, time: '15 minutes', cost_usd: Math.max(1, secondGas!.perTx) }
     : { text: `Open the protocol's governance forum or vote page and take part once — a vote, a comment with the farm wallet, or a delegation.`, cost: 'about $1 of gas', time: '10 minutes', cost_usd: 1 };
   return [
     {
-      text: `Start from a fresh wallet that holds only what this farm needs, its seed phrase written down offline; never farm from a wallet that holds your main funds.`,
-      cost: 'under $3 of gas to fund it',
+      text: `Start from a fresh wallet that holds only what this farm needs, its seed phrase written down offline; never farm from a wallet that holds your main funds. Fund it on ${chain}, a ${gas.tier} network where one transaction costs about $${gas.perTx}.`,
+      cost: `under $${gas.perTx + 1} of gas to fund it`,
       time: '5 minutes',
-      cost_usd: 3,
+      cost_usd: gas.perTx,
     },
     {
       text: core.text,
-      cost: `$${capital} of capital (still yours, in the position) and about $${core.gas} of gas`,
+      cost: `$${capital} of capital (still yours, in the position) and about $${coreGas} of gas on ${chain} (${gas.tier}, about $${gas.perTx} per transaction)`,
       time: '15 minutes to set up',
-      cost_usd: core.gas,
+      cost_usd: coreGas,
     },
     {
       text: weeklyAction(p, chain),
-      cost: 'about $2 of gas a week',
+      cost: `about $${gas.perTx} of gas a week on ${chain}`,
       time: '10 minutes a week',
-      cost_usd: 2 * weeks,
+      cost_usd: gas.perTx * weeks,
     },
     {
       text: `Hold the position for at least ${hold} days without withdrawing, so the activity appears in more than one weekly snapshot of the protocol.`,
@@ -378,7 +460,7 @@ export function stepText(step: FarmStep): string {
 
 /** The ranked board: every watchlist slug, plus every launch candidate below the floor, priced and ranked. */
 export function buildBoard(snapshot: Snapshot): BoardRow[] {
-  const { stats, globalMedian } = categoryStats(snapshot);
+  const { stats, globalMedian, globalQ1, globalQ3 } = categoryStats(snapshot);
   const onWatchlist = new Set(snapshot.watchlist);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
@@ -389,7 +471,7 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isLaunchCandidate(p)) chosen.set(p.slug, p);
   }
-  const scored = [...chosen.values()].map((p) => ({ p, priced: price(p, snapshot.as_of, stats, globalMedian) }));
+  const scored = [...chosen.values()].map((p) => ({ p, priced: price(p, snapshot.as_of, stats, globalMedian, globalQ1, globalQ3) }));
   scored.sort((a, b) => b.priced.implied - a.priced.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
   return scored.map((s, i) => {
     const steps = farmSteps(s.p, s.priced.age);
@@ -412,6 +494,11 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       momentum_multiplier: s.priced.momentum,
       maturity_multiplier: s.priced.maturity,
       breadth_multiplier: s.priced.breadth,
+      size_multiplier: s.priced.size,
+      implied_low_usd: s.priced.impliedLow,
+      implied_high_usd: s.priced.impliedHigh,
+      category_q1_ratio: s.priced.q1,
+      category_q3_ratio: s.priced.q3,
       farm_capital_usd: capitalFor(s.p),
       farm_cost_usd: steps.reduce((n, step) => n + step.cost_usd, 0),
       farm_steps: steps.map(stepText),
