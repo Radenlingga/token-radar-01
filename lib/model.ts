@@ -30,6 +30,22 @@
 //
 // The same function prices every row, watchlist and early alike, and each row carries its own
 // breakdown, so a reader can recompute any implied value on the page from the snapshot's figures.
+//
+// Model comps-3 adds three things the earlier rounds lacked, each computed from the same sealed
+// snapshot and stated on the dashboard's method view:
+//
+//   backtest   the multiple model is checked against the record it prices from: every traded
+//              protocol is priced leave-one-out, from its category's other peers alone, and the
+//              dashboard reports the median absolute error and how often a peer's own ratio
+//              lands inside its category's interquartile band. A model that cannot price the
+//              protocols that already launched has no business pricing the ones that have not.
+//   base rate  each row carries its category's launch base rate: of the protocols in its
+//              category tracked at least as long as it has been, the share that already record
+//              a token. A base rate from the record, never a forecast for the row itself.
+//   accounting every protocol in the snapshot is accounted for on the page: ranked on the
+//              board, already trading, or set aside with the screen's reason named — and each
+//              row states its implied value per dollar its farm plan spends, so a reader can
+//              compare what a farm costs against what the launch it positions for is priced at.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -56,7 +72,7 @@ export interface Snapshot {
 
 /** The model's constants, as the dashboard's method view states them. */
 export const MODEL = {
-  version: 'comps-2',
+  version: 'comps-3',
   shrink_peers: 5,
   ratio_floor: 0.005,
   ratio_cap: 6,
@@ -128,6 +144,24 @@ export interface BoardRow {
   farm_capital_usd: number;
   farm_cost_usd: number;
   farm_steps: string[];
+  /** Launch base rate: of the row's category peers tracked at least as long, the share already tokenised. */
+  token_base_rate_pct: number;
+  token_base_rate_n: number;
+  /** Implied value per dollar the row's farm plan spends out of pocket: the farm's price of positioning. */
+  implied_per_farm_dollar: number;
+}
+
+/** Why one pre-token protocol was set aside by the launch screen, in the dashboard's words. */
+export interface SetAside {
+  reason: string;
+  count: number;
+}
+
+/** The multiple model checked against its own record: leave-one-out over the traded protocols. */
+export interface Validation {
+  peers_tested: number;
+  median_abs_error_pct: number;
+  within_band_pct: number;
 }
 
 /** A protocol whose token already trades: shown at the market's value, never ranked. */
@@ -177,6 +211,10 @@ export interface RadarData {
   rows: RadarRow[];
   live: LiveRow[];
   peers: Record<string, PeerRow[]>;
+  /** Every pre-token protocol the screen set aside, grouped by the reason it was set aside. */
+  set_aside: SetAside[];
+  /** The pricing model leave-one-out backtest over the snapshot's traded protocols. */
+  validation: Validation;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -480,6 +518,84 @@ export function stepText(step: FarmStep): string {
   return s;
 }
 
+/**
+ * Why the launch screen set a pre-token protocol aside, or null when it is a candidate: the same
+ * tests isLaunchCandidate applies, named one by one so the dashboard can account for every
+ * protocol the snapshot holds instead of letting the unranked remainder go unexplained.
+ */
+export function setAsideReason(p: SnapshotProtocol): string | null {
+  if (!isPreToken(p)) return null;
+  if (p.category !== null && WRAPPED_CATEGORIES.has(p.category)) return 'a bridge, staking or restaking category';
+  if (VERSIONED.test(p.name)) return 'a versioned product of another protocol';
+  const words = p.name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 0);
+  if (words.some((w) => WRAPPED_WORDS.has(w))) return 'a name carrying wrapped, staked or staking';
+  if (EXCHANGE_HEADS.some((head) => p.name === head || p.name.startsWith(`${head} `))) return "an exchange's own product";
+  return null;
+}
+
+/**
+ * A row's launch base rate: of the protocols in its category that DefiLlama has tracked at
+ * least as long as this one, the share that already record a token. A category with fewer
+ * than five such protocols falls back to the whole snapshot's rate at the same age. The
+ * figure is the record's base rate for launches at this age, not a forecast for this row.
+ */
+export function tokenBaseRate(snapshot: Snapshot, p: SnapshotProtocol, age: number | null): { pct: number; n: number } {
+  const cat = categoryOf(p);
+  const atLeastAsOld = (q: SnapshotProtocol): boolean => {
+    if (age === null) return true;
+    const qa = ageDays(snapshot.as_of, q.listed_at);
+    return qa !== null && qa >= age;
+  };
+  let sample = snapshot.protocols.filter((q) => categoryOf(q) === cat && atLeastAsOld(q));
+  if (sample.length < 5) sample = snapshot.protocols.filter(atLeastAsOld);
+  if (sample.length === 0) return { pct: 0, n: 0 };
+  const tokenised = sample.filter((q) => !isPreToken(q)).length;
+  return { pct: Math.round((100 * tokenised) / sample.length), n: sample.length };
+}
+
+/**
+ * The pricing model, checked against the record it prices from. Every traded protocol with at
+ * least one traded category peer is priced leave-one-out: its category's multiple is rebuilt
+ * from the other peers alone (same winsorising, shrinkage and clamps as the board's), and the
+ * predicted cap is compared with the market cap the snapshot records. The dashboard reports
+ * the median absolute error and how often a peer's own ratio falls inside the interquartile
+ * band its category's other peers set — the band every board row carries.
+ */
+export function backtestMultiples(snapshot: Snapshot): Validation {
+  const traded = snapshot.protocols.filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.tvl_usd > 0);
+  const ratioOf = (p: SnapshotProtocol): number => clamp(p.mcap_usd! / p.tvl_usd, MODEL.ratio_floor, MODEL.ratio_cap);
+  const all = traded.map(ratioOf);
+  const globalMedian = all.length > 0 ? median(all) : 0;
+  const byCategory = new Map<string, SnapshotProtocol[]>();
+  for (const p of traded) {
+    const key = categoryOf(p);
+    const list = byCategory.get(key);
+    if (list === undefined) byCategory.set(key, [p]);
+    else list.push(p);
+  }
+  const errors: number[] = [];
+  let within = 0;
+  let tested = 0;
+  for (const p of traded) {
+    const own = ratioOf(p);
+    const peers = (byCategory.get(categoryOf(p)) ?? []).filter((q) => q !== p).map(ratioOf);
+    if (peers.length === 0) continue;
+    const w = peers.length / (peers.length + MODEL.shrink_peers);
+    const multiple = clamp(w * median(peers) + (1 - w) * globalMedian, MODEL.multiple_floor, MODEL.multiple_cap);
+    const predicted = p.tvl_usd * multiple;
+    errors.push(Math.abs(predicted - p.mcap_usd!) / p.mcap_usd!);
+    const sorted = [...peers].sort((a, b) => a - b);
+    if (own >= quantile(sorted, 0.25) && own <= quantile(sorted, 0.75)) within += 1;
+    tested += 1;
+  }
+  if (tested === 0) return { peers_tested: 0, median_abs_error_pct: 0, within_band_pct: 0 };
+  return {
+    peers_tested: tested,
+    median_abs_error_pct: Math.round(1000 * median(errors)) / 10,
+    within_band_pct: Math.round(1000 * (within / tested)) / 10,
+  };
+}
+
 /** The ranked board: every watchlist slug, plus every launch candidate below the floor, priced and ranked. */
 export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const { stats, globalMedian, globalQ1, globalQ3 } = categoryStats(snapshot);
@@ -497,6 +613,8 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
   scored.sort((a, b) => b.priced.implied - a.priced.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
   return scored.map((s, i) => {
     const steps = farmSteps(s.p, s.priced.age);
+    const farmCost = steps.reduce((n, step) => n + step.cost_usd, 0);
+    const baseRate = tokenBaseRate(snapshot, s.p, s.priced.age);
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -522,8 +640,11 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
       category_q1_ratio: s.priced.q1,
       category_q3_ratio: s.priced.q3,
       farm_capital_usd: capitalFor(s.p),
-      farm_cost_usd: steps.reduce((n, step) => n + step.cost_usd, 0),
+      farm_cost_usd: farmCost,
       farm_steps: steps.map(stepText),
+      token_base_rate_pct: baseRate.pct,
+      token_base_rate_n: baseRate.n,
+      implied_per_farm_dollar: Math.round(s.priced.implied / Math.max(1, farmCost)),
     };
   });
 }
@@ -581,6 +702,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     void farm_steps;
     return { ...rest, steps: stepMap.get(row.slug)! };
   });
+  const asideCounts = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    if (!isPreToken(p) || boardSlugs.has(p.slug)) continue;
+    const reason = setAsideReason(p) ?? 'outside the launch screen';
+    asideCounts.set(reason, (asideCounts.get(reason) ?? 0) + 1);
+  }
+  const set_aside: SetAside[] = [...asideCounts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1));
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -600,6 +730,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     rows,
     live,
     peers: peersByCategory(snapshot),
+    set_aside,
+    validation: backtestMultiples(snapshot),
   };
   return { board, radar };
 }
