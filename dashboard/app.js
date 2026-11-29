@@ -76,6 +76,7 @@ const SORTS = {
   rank: (r) => r.rank, name: (r) => r.name.toLowerCase(), tvl: (r) => r.tvl_usd,
   change: (r) => r.change_7d ?? -Infinity, age: (r) => r.age_days ?? -1,
   multiple: (r) => r.category_multiple, implied: (r) => r.implied_value_usd, cost: (r) => r.farm_cost_usd,
+  baserate: (r) => r.token_base_rate_pct, perfarm: (r) => r.implied_per_farm_dollar,
 };
 function boardFilters(params) {
   return {
@@ -113,6 +114,14 @@ function renderBoard(params) {
     kept apart, on the Already trading tab. Of the rest, <b>${commas(R.counts.board)} pass the launch screen</b> — no token recorded, and not a wrapped,
     staked or versioned product of one that trades — and are ranked here by implied value. Every one of the <b>${R.counts.watchlist} watchlist</b>
     protocols (TVL at or above ${fmtUsd(R.floor_usd)}) is on the board; the other ${R.counts.early} are early finds below that floor.</p>
+    <section class="panel top-strip"><h2>Every protocol accounted for</h2>
+      <p class="note">The snapshot's ${commas(R.counts.protocols)} protocols divide without remainder: <b>${commas(R.counts.board)} ranked</b> here,
+      <b>${commas(R.counts.tokenized)} already record a token</b> (the ${commas(R.counts.live)} largest trade on the next tab), and
+      <b>${commas(R.set_aside.reduce((n, s) => n + s.count, 0))} set aside</b> by the launch screen —
+      ${R.set_aside.map((s) => `${commas(s.count)} ${esc(s.reason)}`).join(' · ')}.
+      And the pricing is checked against the record it prices from: leave-one-out, the category multiples predict
+      ${commas(R.validation.peers_tested)} traded protocols' market caps with a median error of ${R.validation.median_abs_error_pct}%.</p>
+    </section>
     <section class="panel top-strip"><h2>Top of the board — implied value</h2>
       ${top.map((r) => `<div class="bar-row" data-slug="${esc(r.slug)}"><span class="bar-name">#${r.rank} ${esc(r.name)}</span><span class="bar-track"><span class="bar-fill" style="width:${Math.max(2, (r.implied_value_usd / maxImplied) * 100).toFixed(1)}%"></span></span><span class="bar-val">${fmtUsd(r.implied_value_usd)}</span></div>`).join('')}
     </section>
@@ -126,7 +135,7 @@ function renderBoard(params) {
     <table class="board"><thead><tr>
       ${th('#', 'rank', 'num')}${th('Protocol', 'name')}${th('Chains', '')}${th('TVL', 'tvl', 'num')}
       ${th('7d', 'change', 'num')}${th('Age', 'age', 'num')}${th('Multiple', 'multiple', 'num')}
-      ${th('Implied value', 'implied', 'num')}${th('Farm cost', 'cost', 'num')}
+      ${th('Implied value', 'implied', 'num')}${th('Base rate', 'baserate', 'num')}${th('Value / farm $', 'perfarm', 'num')}${th('Farm cost', 'cost', 'num')}
     </tr></thead><tbody>
     ${rows.map((r) => `<tr data-slug="${esc(r.slug)}" class="${r.rank <= 3 ? 'top' : ''}">
       <td class="rank">${r.rank}</td>
@@ -134,7 +143,8 @@ function renderBoard(params) {
       <td class="chains">${esc(r.chains.slice(0, 2).join(', '))}${r.chains.length > 2 ? ` +${r.chains.length - 2}` : ''}</td>
       <td class="num">${fmtUsd(r.tvl_usd)}</td><td class="num">${fmtPct(r.change_7d)}</td>
       <td class="num">${fmtAge(r.age_days)}</td><td class="num">${fmtMult(r.category_multiple)}</td>
-      <td class="num implied">${fmtUsd(r.implied_value_usd)}</td><td class="num">≈$${r.farm_cost_usd}</td>
+      <td class="num implied">${fmtUsd(r.implied_value_usd)}</td><td class="num">${r.token_base_rate_pct}%</td>
+      <td class="num">${fmtUsd(r.implied_per_farm_dollar)}</td><td class="num">≈$${r.farm_cost_usd}</td>
     </tr>`).join('')}
     </tbody></table>
     ${rows.length === 0 ? '<div class="panel empty">No protocol matches that filter. Loosen it — the radar holds more than the watchlist.</div>' : ''}`;
@@ -178,6 +188,8 @@ function renderDetail(slug) {
       <div class="tile"><span>Tracked since</span><b>${esc(r.listed_at ?? 'not reported')}</b></div>
       <div class="tile"><span>Chains</span><b>${r.chains.length}</b></div>
       <div class="tile"><span>Category multiple</span><b>${fmtMult(r.category_multiple)}</b></div>
+      <div class="tile"><span>Launch base rate</span><b>${r.token_base_rate_pct}% of ${commas(r.token_base_rate_n)}</b></div>
+      <div class="tile"><span>Implied per farm $</span><b>${fmtUsd(r.implied_per_farm_dollar)}</b></div>
     </div>
     <div class="cols">
       <section class="panel card"><h3>How this price is built <small>— recompute it from the snapshot</small></h3>
@@ -201,6 +213,7 @@ function renderDetail(slug) {
       <section class="panel card"><h3>The farm plan <small>— before any launch</small></h3>
         <ol class="steps">${r.steps.map((s) => `<li><p>${esc(s.text)}</p><span class="chips"><span class="chip">Cost <b>${esc(s.cost)}</b></span><span class="chip">Time <b>${esc(s.time)}</b></span></span></li>`).join('')}</ol>
         <p class="plan-total">Out of pocket ≈ <b>$${r.farm_cost_usd}</b> in gas and fees · <b>$${r.farm_capital_usd}</b> of capital at work in the position (still yours) · one wallet, about ten minutes a week.</p>
+        <p class="note">Set against the price above, that is <b>${fmtUsd(r.implied_per_farm_dollar)} of implied launch value per $1</b> the plan spends — the cheapest positioning on the board is not always the dearest launch, and this row's ratio is on the board for every protocol. The base rate counts, among ${esc(catName(r))} protocols tracked at least as long as this one, the share that already record a token: the record's frequency, not a forecast for ${esc(r.name)}.</p>
         <p class="note">Farming is positioning, not a promise: the protocol may never issue a token, and nothing here says it will. The plan only puts the wallet where a launch, if one comes, would find it.</p>
       </section>
     </div>`;
@@ -255,9 +268,25 @@ band     = the same price with the category multiple set at its peers' Q1 and Q3
       discounted symmetrically, because large liquid launches clear at prices micro-TVL names cannot.</li>
       <li><b>The uncertainty band</b> on every row reprices it with the category multiple at its traded peers' first and third quartile
       ratios — wide where a category's peers disagree about what TVL is worth, narrow where they cluster.</li>
+      <li><b>The launch base rate</b> on every row counts, among the protocols in its category tracked at least as long as it has been,
+      the share that already record a token — the record's own frequency of launches at that age, shown so a reader can weigh a high
+      implied value against how often launches in that line of business actually arrive. It never enters the price.</li>
     </ul>
     <p>No protocol's name appears anywhere in the model. The same function prices rank 1 and rank ${R.counts.board}, and every detail view shows
     its row's arithmetic in full, so any implied value on the board can be recomputed from the snapshot by hand.</p>
+    <h3>Checked against the record</h3>
+    <p>A pricing model earns its board by pricing what already happened. Priced leave-one-out — each traded protocol valued from its
+    category's other peers alone, with the same winsorising, shrinkage and clamps the board uses — the multiples predict the market caps
+    of ${commas(R.validation.peers_tested)} traded protocols with a median absolute error of ${R.validation.median_abs_error_pct}%, and a
+    protocol's own cap/TVL lands inside the interquartile band its category's other peers set ${R.validation.within_band_pct}% of the
+    time. The band on each board row is that same interquartile range, so a row's band is exactly as honest as its category's peers
+    are consistent — no wider, and no narrower.</p>
+    <h3>Every protocol accounted for</h3>
+    <p>The snapshot's ${commas(R.counts.protocols)} protocols divide without remainder: ${commas(R.counts.tokenized)} already record a token
+    and are never ranked; of the ${commas(R.counts.pre_token)} that record none, ${commas(R.counts.board)} pass the launch screen and are
+    ranked, and ${commas(R.set_aside.reduce((n, s) => n + s.count, 0))} are set aside —
+    ${R.set_aside.map((s) => `${commas(s.count)} as ${esc(s.reason)}`).join('; ')}. Nothing is dropped silently: a protocol a reader
+    cannot find on the board is on the Already trading tab, or named here with the reason it was set aside.</p>
     <h3>Category multiples in force</h3>
     <table class="cats"><thead><tr><th>Category</th><th class="num">Traded peers</th><th class="num">Median cap / TVL</th><th class="num">Q1 – Q3 cap / TVL</th><th class="num">Multiple used</th></tr></thead><tbody>
     ${R.categories.map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${c.median_ratio === null ? '—' : fmtMult(c.median_ratio)}</td><td class="num">${c.q1_ratio === null ? '—' : `${fmtMult(c.q1_ratio)} – ${fmtMult(c.q3_ratio)}`}</td><td class="num">${fmtMult(c.multiple)}</td></tr>`).join('')}
